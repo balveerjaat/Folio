@@ -459,3 +459,64 @@ h1, h2, h3 { font-family: var(--serif); letter-spacing: .01em; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+/* ================= v1.1 — Learnings ================= */
+
+/* Five tabs in the bottom bar */
+.tabbar { grid-template-columns: repeat(5, 1fr); padding-left: 4px; padding-right: 4px; }
+.tab { font-size: 10px; letter-spacing: .03em; }
+.tab svg { width: 22px; height: 22px; }
+
+/* Learning cards */
+.learn-card .btn { margin-top: 6px; }
+.note {
+  position: relative; margin: 0 0 10px; padding: 12px 12px 8px 16px;
+  background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--spine, var(--gold));
+  border-radius: 12px;
+}
+.note::before {
+  content: "“"; position: absolute; top: -6px; right: 10px; font: 700 48px/1 var(--serif);
+  color: var(--gold); opacity: .25; pointer-events: none;
+}
+.note-text {
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
+  font-size: 16px; line-height: 1.6; color: var(--ink); padding-right: 18px;
+}
+.note.long:not(.open) .note-text {
+  display: -webkit-box; -webkit-line-clamp: 6; -webkit-box-orient: vertical; overflow: hidden;
+}
+.note-more {
+  margin: 6px 0 0; padding: 0; border: none; background: none; cursor: pointer;
+  color: var(--gold); font: 600 13px var(--sans);
+}
+.note-meta {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--line);
+  font: 12px var(--sans); color: var(--muted);
+}
+.note-actions { display: flex; gap: 6px; }
+.note-book {
+  display: inline-flex; align-items: center; gap: 8px; margin: 0 0 6px; padding: 0;
+  border: none; background: none; cursor: pointer; text-align: left;
+  color: var(--gold); font: 600 13px var(--sans); letter-spacing: .02em;
+}
+.note-book-dot { width: 10px; height: 14px; border-radius: 2px; background: var(--spine, var(--gold)); flex: 0 0 auto; }
+mark { background: rgba(214, 176, 74, .35); color: inherit; border-radius: 3px; padding: 0 2px; }
+
+/* Search box on the Learnings tab */
+.search {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 0 14px; min-height: 48px;
+  border-radius: 14px; border: 1px solid var(--line-strong); background: var(--card);
+}
+.search:focus-within { border-color: var(--gold); box-shadow: 0 0 0 3px rgba(214, 176, 74, .18); }
+.search svg { width: 20px; height: 20px; flex: 0 0 auto; fill: none; stroke: var(--gold); stroke-width: 2; stroke-linecap: round; }
+.search input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; color: var(--ink); font: 16px var(--serif); padding: 12px 0; }
+.result-count { margin: -4px 4px 10px; }
+
+/* Writing box */
+.field textarea {
+  width: 100%; min-height: 180px; padding: 12px; resize: vertical;
+  border-radius: 12px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--ink);
+  font: 400 17px/1.6 var(--serif); text-transform: none; letter-spacing: 0;
+}
+.field textarea:focus { outline: none; border-color: var(--gold); box-shadow: 0 0 0 3px rgba(214, 176, 74, .18); }
+.field-page input { max-width: 160px; }
