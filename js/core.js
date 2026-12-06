@@ -1,8 +1,8 @@
 /* Folio · core.js
-   Pure logic: no screen, no storage. Every rule about books, pages, dates and stats
-   lives here so it can be tested automatically (see the tests folder). */
+   Pure logic: no screen, no storage. Every rule about books, pages, dates, learnings
+   and stats lives here so it can be tested automatically (see the tests folder). */
 
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.1.0';
 export const SCHEMA_VERSION = 1;
 export const MAX_PAGES = 20000;
 export const MAX_TARGET = 2000;
@@ -97,6 +97,12 @@ export function toInt(v) {
 export function cleanText(v, max = 200) {
   if (typeof v !== 'string') return '';
   return v.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+/** For learnings: keeps paragraphs and line breaks, removes invisible control characters. No length limit. */
+export function cleanMultiline(v) {
+  if (typeof v !== 'string') return '';
+  return v.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim();
 }
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
@@ -194,7 +200,7 @@ export function validateBookInput(input = {}, today) {
 export function createBook(input, { today, id, now = Date.now() }) {
   if (typeof id !== 'string' || !ID_RE.test(id)) throw new Error('createBook needs a valid id');
   const fields = validateBookInput(input, today);
-  return { id, ...fields, status: 'reading', finishedDate: null, logs: {}, createdAt: now, updatedAt: now };
+  return { id, ...fields, status: 'reading', finishedDate: null, logs: {}, notes: [], createdAt: now, updatedAt: now };
 }
 
 export function updateBook(book, input, { today, now = Date.now() }) {
@@ -213,7 +219,8 @@ export function updateBook(book, input, { today, now = Date.now() }) {
       throw new ValidationError(`Total pages can’t be less than page ${maxLogged}, which you’ve already logged.`);
     }
   }
-  return recomputeStatus({ ...book, ...f, updatedAt: now });
+  const notes = (book.notes || []).map((n) => (n.page !== null && n.page > f.totalPages ? { ...n, page: null } : n));
+  return recomputeStatus({ ...book, ...f, notes, updatedAt: now });
 }
 
 export function setPaused(book, paused, now = Date.now()) {
@@ -252,6 +259,72 @@ export function removeLog(book, date, { now = Date.now() } = {}) {
   const logs = { ...book.logs };
   delete logs[date];
   return recomputeStatus({ ...book, logs, updatedAt: now });
+}
+
+/* ------------------------------------------------------------------ */
+/* Learnings (notes) — unlimited text, optional page number            */
+/* ------------------------------------------------------------------ */
+function validateNoteInput(input = {}, book) {
+  const text = cleanMultiline(input.text);
+  if (!text) throw new ValidationError('Write your learning first.');
+  const raw = input.page;
+  const blank = raw === undefined || raw === null || String(raw).trim() === '';
+  const page = blank ? null : toInt(raw);
+  if (!blank && (page === null || page < 1 || page > book.totalPages)) {
+    throw new ValidationError(`Page must be from 1 to ${book.totalPages}, or left empty.`);
+  }
+  return { text, page };
+}
+
+export function addNote(book, input, { id, today, now = Date.now() }) {
+  if (typeof id !== 'string' || !ID_RE.test(id)) throw new Error('addNote needs a valid id');
+  const f = validateNoteInput(input, book);
+  const note = { id, text: f.text, page: f.page, date: today, createdAt: now, updatedAt: now };
+  return { ...book, notes: [...(book.notes || []), note], updatedAt: now };
+}
+
+export function updateNote(book, noteId, input, { now = Date.now() } = {}) {
+  const notes = book.notes || [];
+  if (!notes.some((n) => n.id === noteId)) throw new ValidationError('This learning no longer exists.');
+  const f = validateNoteInput(input, book);
+  return {
+    ...book,
+    notes: notes.map((n) => (n.id === noteId ? { ...n, text: f.text, page: f.page, updatedAt: now } : n)),
+    updatedAt: now,
+  };
+}
+
+export function removeNote(book, noteId, { now = Date.now() } = {}) {
+  const notes = book.notes || [];
+  if (!notes.some((n) => n.id === noteId)) return book;
+  return { ...book, notes: notes.filter((n) => n.id !== noteId), updatedAt: now };
+}
+
+const byNewest = (a, b) => (b.createdAt - a.createdAt) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+export function notesNewestFirst(book) {
+  return [...(book.notes || [])].sort(byNewest);
+}
+
+export function allNotes(books) {
+  const out = [];
+  for (const book of books) for (const note of book.notes || []) out.push({ book, note });
+  return out.sort((x, y) => byNewest(x.note, y.note));
+}
+
+export function searchWords(query) {
+  return typeof query === 'string' ? query.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 10) : [];
+}
+
+/** Every word must appear in the learning, the book title or the author (any order, any case). */
+export function searchNotes(books, query) {
+  const words = searchWords(query);
+  const all = allNotes(books);
+  if (!words.length) return all;
+  return all.filter(({ book, note }) => {
+    const hay = `${note.text}\n${book.title}\n${book.author}`.toLowerCase();
+    return words.every((w) => hay.includes(w));
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -409,6 +482,29 @@ export function defaultState() {
   return { version: SCHEMA_VERSION, books: [], settings: defaultSettings() };
 }
 
+function sanitizeNotes(raw, totalPages, today) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const n of raw) {
+    if (!n || typeof n !== 'object') continue;
+    const id = typeof n.id === 'string' && ID_RE.test(n.id) ? n.id : null;
+    const text = cleanMultiline(n.text);
+    if (!id || !text || seen.has(id)) continue;
+    seen.add(id);
+    const createdAt = Number.isFinite(n.createdAt) ? n.createdAt : 0;
+    out.push({
+      id,
+      text,
+      page: Number.isInteger(n.page) && n.page >= 1 && n.page <= totalPages ? n.page : null,
+      date: isValidDateStr(n.date) ? n.date : today,
+      createdAt,
+      updatedAt: Number.isFinite(n.updatedAt) ? n.updatedAt : createdAt,
+    });
+  }
+  return out;
+}
+
 function sanitizeBook(b, today) {
   if (!b || typeof b !== 'object') return null;
   const id = typeof b.id === 'string' && ID_RE.test(b.id) ? b.id : null;
@@ -448,6 +544,7 @@ function sanitizeBook(b, today) {
     finishedDate: null,
     color: typeof b.color === 'string' && HEX_RE.test(b.color) ? b.color : SPINE_COLORS[0],
     logs,
+    notes: sanitizeNotes(b.notes, totalPages, today),
     createdAt,
     updatedAt: Number.isFinite(b.updatedAt) ? b.updatedAt : createdAt,
   });
