@@ -1,11 +1,11 @@
 {
   "name": "folio-reading-tracker",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Folio — a classic, offline reading tracker (PWA).",
   "scripts": {
-    "test": "node --test tests/core.test.js tests/storage.test.js tests/charts.test.js"
+    "test": "node --test tests/core.test.js tests/storage.test.js tests/charts.test.js tests/notes.test.js"
   },
   "engines": { "node": ">=18" }
 }
