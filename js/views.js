@@ -21,8 +21,8 @@ function greeting() {
 }
 
 function needsBackupNudge(state, today) {
-  const hasLogs = state.books.some((b) => Object.keys(b.logs).length > 0);
-  if (!hasLogs) return false;
+  const hasData = state.books.some((b) => Object.keys(b.logs).length > 0 || (b.notes || []).length > 0);
+  if (!hasData) return false;
   const last = state.settings.lastBackup;
   return !last || C.daysBetween(last, today) >= 14;
 }
@@ -34,6 +34,35 @@ export function planChip(b, i) {
   if (i.planDiff > 0) return `<span class="chip chip-ok">${C.plural(i.planDiff, 'page')} ahead</span>`;
   if (i.planDiff < 0) return `<span class="chip chip-warn">${C.plural(-i.planDiff, 'page')} behind</span>`;
   return '<span class="chip chip-ok">On plan</span>';
+}
+
+/* ---------------------------- Learnings (shared) ---------------------------- */
+function highlight(text, words) {
+  if (!words || !words.length) return esc(text);
+  const pattern = words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  const re = new RegExp(`(${pattern})`, 'gi');
+  return String(text).split(re).map((part, i) => (i % 2 ? `<mark>${esc(part)}</mark>` : esc(part))).join('');
+}
+
+const isLong = (t) => t.length > 320 || t.split('\n').length > 6;
+
+function noteCard({ book, note }, { showBook = false, words = [] } = {}) {
+  const long = isLong(note.text);
+  const meta = [note.page ? `p. ${note.page}` : '', C.formatDate(note.date)].filter(Boolean).join(' · ');
+  const bid = esc(book.id);
+  const nid = esc(note.id);
+  return `<article class="note${long ? ' long' : ''}" style="--spine:${esc(book.color)}">
+    ${showBook ? `<button class="note-book" data-action="open-book" data-id="${bid}"><span class="note-book-dot"></span>${highlight(book.title, words)}</button>` : ''}
+    <div class="note-text">${highlight(note.text, words)}</div>
+    ${long ? '<button class="note-more" data-action="expand-note">Show more</button>' : ''}
+    <div class="note-meta">
+      <span>${esc(meta)}</span>
+      <span class="note-actions">
+        <button class="icon-btn sm" data-action="edit-note" data-id="${bid}" data-note="${nid}" aria-label="Edit learning">✎</button>
+        <button class="icon-btn sm" data-action="delete-note" data-id="${bid}" data-note="${nid}" aria-label="Delete learning">×</button>
+      </span>
+    </div>
+  </article>`;
 }
 
 /* ---------------------------- Desk (home) ---------------------------- */
@@ -129,6 +158,8 @@ function renderShelfRow(b, today) {
   } else {
     meta = `p. ${cur} of ${b.totalPages}`;
   }
+  const n = (b.notes || []).length;
+  if (n) meta += ` · ${C.plural(n, 'learning')}`;
   return `<button class="row card" data-action="open-book" data-id="${esc(b.id)}" style="--spine:${esc(b.color)}">
     <span class="row-spine"></span>
     <span class="row-body"><span class="row-title">${esc(b.title)}</span><span class="row-meta">${b.author ? `${esc(b.author)} · ` : ''}${esc(meta)}</span></span>
@@ -168,6 +199,7 @@ export function renderBook(b, today) {
     prev = b.logs[d];
   }
   rows.reverse();
+  const notes = C.notesNewestFirst(b);
   const stat = (label, value, sub = '') => `<div class="stat"><span class="stat-label">${label}</span><span class="stat-value">${value}</span>${sub ? `<span class="stat-sub">${sub}</span>` : ''}</div>`;
   const when = (d) => (d ? esc(C.formatDate(d, 'weekday')) : '—');
   const pauseBtn = b.status === 'paused'
@@ -201,6 +233,13 @@ export function renderBook(b, today) {
     ${fin ? '' : stat('Finish at goal', when(i.finishAtTarget))}
     ${fin ? '' : stat('Finish at your pace', when(i.finishAtPace))}
   </section>
+  <section class="card learn-card">
+    <div class="card-head"><h2>Learnings</h2><span class="count">${notes.length}</span></div>
+    ${notes.length
+      ? notes.map((n) => noteCard({ book: b, note: n })).join('')
+      : '<p class="muted">What stayed with you? Capture an idea, a quote or a lesson while it’s fresh.</p>'}
+    <button class="btn btn-gold btn-sm" data-action="add-note" data-id="${id}">+ Add learning</button>
+  </section>
   <section class="card chart-card">
     <div class="card-head"><h2>Progress vs plan</h2><span class="legend"><i class="lg-actual"></i>You<i class="lg-plan"></i>Plan</span></div>
     ${burnupChart(b, today)}
@@ -219,6 +258,28 @@ export function renderBook(b, today) {
 
 export function renderMissing() {
   return '<section class="card empty"><h2>Not on the shelf</h2><p class="muted">This book isn’t here anymore.</p><a class="btn btn-gold" href="#/shelf">Back to Library</a></section>';
+}
+
+/* ---------------------------- Learnings tab ---------------------------- */
+export function learningsResults(state, query) {
+  const all = C.allNotes(state.books);
+  if (!all.length) {
+    return `<section class="card empty">${EMPTY_ART}<h2>No learnings yet</h2><p class="muted">Open any book and tap <strong>+ Add learning</strong> to save an idea, a quote or a lesson.</p><a class="btn btn-gold" href="#/shelf">Go to Library</a></section>`;
+  }
+  const words = C.searchWords(query);
+  const hits = C.searchNotes(state.books, query);
+  if (!hits.length) {
+    return `<section class="card empty"><p class="muted">Nothing matches “${esc(String(query).trim())}”.</p></section>`;
+  }
+  return `${words.length ? `<p class="muted small result-count">${hits.length} of ${all.length}</p>` : ''}${hits.map((h) => noteCard(h, { showBook: true, words })).join('')}`;
+}
+
+export function renderLearnings(state, today, ui = {}) {
+  const total = C.allNotes(state.books).length;
+  const q = typeof ui.query === 'string' ? ui.query : '';
+  return `<div class="section-head"><h1>Learnings</h1><span class="count">${total}</span></div>
+  ${total ? `<label class="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg><input type="search" id="learn-search" placeholder="Search learnings, books, authors…" value="${esc(q)}" autocomplete="off" enterkeyhint="search" aria-label="Search learnings"></label>` : ''}
+  <div id="learn-results">${learningsResults(state, q)}</div>`;
 }
 
 /* ---------------------------- Insights ---------------------------- */
@@ -245,6 +306,7 @@ export function renderInsights(state, today) {
   }));
   const tile = (value, label, sub = '') => `<div class="tile"><span class="tile-value">${value}</span><span class="tile-label">${label}</span>${sub ? `<span class="tile-sub">${sub}</span>` : ''}</div>`;
   const consistency = Math.round((s.activeDays30 / 30) * 100);
+  const learnings = C.allNotes(state.books).length;
   const active = state.books.filter((b) => b.status !== 'finished');
   const finished = state.books.filter((b) => b.status === 'finished')
     .sort((a, b) => (b.finishedDate || '').localeCompare(a.finishedDate || ''));
@@ -256,7 +318,7 @@ export function renderInsights(state, today) {
     ${tile(s.totalPages.toLocaleString(), 'pages read')}
     ${tile(s.finishedCount, s.finishedCount === 1 ? 'book finished' : 'books finished', `${s.finishedThisYear} this year`)}
     ${tile(s.avg30.toFixed(1), 'pages / day', 'last 30 days')}
-    ${tile(s.best ? s.best.pages : '—', 'best day', s.best ? esc(C.formatDate(s.best.date)) : '')}
+    ${tile(learnings, learnings === 1 ? 'learning saved' : 'learnings saved')}
   </section>
   <section class="card chart-card"><div class="card-head"><h2>Last 14 days</h2></div>${barChart(series, { target: s.dailyTargetSum })}</section>
   <section class="card chart-card">
@@ -266,7 +328,7 @@ export function renderInsights(state, today) {
   </section>
   ${active.length ? `<section class="card"><div class="card-head"><h2>In progress</h2></div>${active.map(progressRow).join('')}</section>` : ''}
   <section class="card"><div class="card-head"><h2>Finished</h2><span class="count">${finished.length}</span></div>${finished.length ? finished.map((b) => finishedRow(b, today)).join('') : '<p class="muted">Your first wax seal is waiting.</p>'}</section>
-  <section class="card"><div class="card-head"><h2>Follow-through</h2></div><p>You’ve finished <strong>${s.finishedCount}</strong> of the <strong>${s.startedCount}</strong> books you started (${s.completionRate}%).</p></section>`;
+  <section class="card"><div class="card-head"><h2>Follow-through</h2></div><p>You’ve finished <strong>${s.finishedCount}</strong> of the <strong>${s.startedCount}</strong> books you started (${s.completionRate}%).${s.best ? ` Your best day was ${esc(C.formatDate(s.best.date))} with ${C.plural(s.best.pages, 'page')}.` : ''}</p></section>`;
 }
 
 /* ---------------------------- Settings ---------------------------- */
@@ -311,7 +373,7 @@ export function renderSettings(state, today, ui = {}) {
   </section>
   <section class="card">
     <div class="card-head"><h2>Your data</h2></div>
-    <p class="muted small">Everything is stored privately in Chrome on this device. Nothing is sent anywhere. Your phone and laptop keep separate copies — use a backup file to move between them.</p>
+    <p class="muted small">Everything — books, logs and learnings — is stored privately in Chrome on this device. Nothing is sent anywhere. Your phone and laptop keep separate copies — use a backup file to move between them.</p>
     <p class="small">${set.lastBackup ? `Last backup: ${esc(C.formatDate(set.lastBackup))}` : 'No backup yet.'}</p>
     <div class="btn-row">
       <button class="btn btn-gold btn-sm" data-action="export">Export backup</button>
@@ -322,7 +384,7 @@ export function renderSettings(state, today, ui = {}) {
   ${install}
   <section class="card danger">
     <div class="card-head"><h2>Start over</h2></div>
-    <p class="muted small">Delete every book and log on this device. Export a backup first if you might want them back.</p>
+    <p class="muted small">Delete every book, log and learning on this device. Export a backup first if you might want them back.</p>
     <button class="btn btn-danger btn-sm" data-action="reset">Erase all data</button>
   </section>
   <p class="about">Folio ${C.APP_VERSION} · made for finishing books ❦</p>`;
@@ -332,7 +394,7 @@ export function renderSettings(state, today, ui = {}) {
 export function bookFormHtml(v, editing, today) {
   return `<form id="book-form" class="form" novalidate>
     <h2 class="sheet-title">${editing ? 'Edit book' : 'Start a new book'}</h2>
-    <p class="sheet-sub">${editing ? 'Changes keep your reading log intact.' : 'A few details and a daily goal — that’s all.'}</p>
+    <p class="sheet-sub">${editing ? 'Changes keep your reading log and learnings intact.' : 'A few details and a daily goal — that’s all.'}</p>
     <label class="field"><span>Title</span><input name="title" maxlength="200" autocomplete="off" value="${esc(v.title)}" ${editing ? '' : 'autofocus'}></label>
     <label class="field"><span>Author <em>optional</em></span><input name="author" maxlength="120" autocomplete="off" value="${esc(v.author)}"></label>
     <div class="field-grid">
@@ -349,6 +411,24 @@ export function bookFormHtml(v, editing, today) {
     <div class="sheet-actions">
       <button type="button" class="btn btn-ghost" data-action="close-sheet">Cancel</button>
       <button type="submit" class="btn btn-gold">${editing ? 'Save changes' : 'Add to desk'}</button>
+    </div>
+  </form>`;
+}
+
+export function noteFormHtml(book, note) {
+  return `<form id="note-form" class="form" novalidate>
+    <h2 class="sheet-title">${note ? 'Edit learning' : 'New learning'}</h2>
+    <p class="sheet-sub">${esc(book.title)}</p>
+    <label class="field"><span>What did you learn?</span>
+      <textarea id="note-text" name="text" rows="8" placeholder="An idea, a quote, a lesson — write as much as you like.">${esc(note ? note.text : '')}</textarea>
+    </label>
+    <label class="field field-page"><span>Page <em>optional</em></span>
+      <input name="page" inputmode="numeric" pattern="[0-9]*" maxlength="5" placeholder="e.g. 42" value="${note && note.page ? note.page : ''}">
+    </label>
+    <p class="form-error" id="note-error" role="alert"></p>
+    <div class="sheet-actions">
+      <button type="button" class="btn btn-ghost" data-action="close-sheet">Cancel</button>
+      <button type="submit" class="btn btn-gold">${note ? 'Save changes' : 'Save learning'}</button>
     </div>
   </form>`;
 }
@@ -404,7 +484,7 @@ export function celebrateHtml(book, today, withConfetti) {
     ${sealSvg(120)}
     <h2 id="cel-title">Finis.</h2>
     <p>You finished <em>${esc(book.title)}</em> in ${C.plural(i.daysElapsed, 'day')}.</p>
-    <p class="muted small">Another one for the shelf. Proud of you.</p>
+    <p class="muted small">Another one for the shelf. Don’t forget to note what you learned.</p>
     <button class="btn btn-gold" data-action="close-celebrate">Shelve it</button>
   </div>`;
 }
