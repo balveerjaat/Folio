@@ -1,4 +1,4 @@
-/* Folio · app.js — wires everything together: saving, screens, buttons, dial, reminders. */
+/* Folio · app.js — wires everything together: saving, screens, buttons, dial, learnings, reminders. */
 import * as C from './core.js';
 import { createStore, STORAGE_KEY } from './storage.js';
 import * as V from './views.js';
@@ -9,9 +9,11 @@ const boot = store.load();
 let state = boot.state;
 let today = C.toDateStr();
 let shelfTab = 'reading';
+let learnQuery = '';
 let deferredInstall = null;
 let lastRouteKey = '';
 let sheetCleanup = null;
+let sheetGuard = null;
 let toastTimer = 0;
 
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -22,7 +24,7 @@ const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matc
 /* ---------------------------- State ---------------------------- */
 function commit(next) {
   state = next;
-  if (!store.save(state)) toast('Couldn’t save in this browser. Export a backup from Settings.', 'error', 6000);
+  if (!store.save(state)) toast('Couldn’t save in this browser — storage may be full. Export a backup from Settings.', 'error', 7000);
   render();
   Rem.syncMeta(C.reminderMeta(state, C.toDateStr())).catch(() => {});
 }
@@ -57,13 +59,15 @@ function applyTheme() {
 }
 
 /* ---------------------------- Routing & rendering ---------------------------- */
+const ROUTES = ['today', 'shelf', 'learnings', 'insights', 'settings'];
+
 function route() {
   const h = location.hash.replace(/^#\/?/, '');
   const [name, arg] = h.split('/');
   if (name === 'book' && arg) {
     try { return { name: 'book', id: decodeURIComponent(arg) }; } catch { return { name: 'shelf' }; }
   }
-  if (['today', 'shelf', 'insights', 'settings'].includes(name)) return { name };
+  if (ROUTES.includes(name)) return { name };
   return { name: 'today' };
 }
 
@@ -88,6 +92,7 @@ function render() {
   let html;
   try {
     if (r.name === 'shelf') html = V.renderShelf(state, today, { shelfTab });
+    else if (r.name === 'learnings') html = V.renderLearnings(state, today, { query: learnQuery });
     else if (r.name === 'insights') html = V.renderInsights(state, today);
     else if (r.name === 'settings') {
       html = V.renderSettings(state, today, {
@@ -126,6 +131,7 @@ function toast(msg, kind = 'info', ms = 3200) {
 /* ---------------------------- Bottom sheet ---------------------------- */
 function openSheet(html, mount) {
   if (sheet.open) closeSheet();
+  sheetGuard = null;
   sheet.innerHTML = `<div class="sheet-inner">${html}</div>`;
   sheet.showModal();
   sheetCleanup = mount ? mount(sheet) || null : null;
@@ -136,15 +142,25 @@ function closeSheet() {
     try { sheetCleanup(); } catch { /* ignore */ }
     sheetCleanup = null;
   }
+  sheetGuard = null;
   if (sheet.open) sheet.close();
 }
 
-sheet.addEventListener('click', (e) => { if (e.target === sheet) closeSheet(); });
+// Tapping outside closes the sheet — unless you have unsaved writing in it.
+sheet.addEventListener('click', (e) => {
+  if (e.target !== sheet) return;
+  if (sheetGuard && sheetGuard()) return;
+  closeSheet();
+});
+sheet.addEventListener('cancel', (e) => {
+  if (sheetGuard && sheetGuard()) e.preventDefault();
+});
 sheet.addEventListener('close', () => {
   if (!sheet.open && sheetCleanup) {
     try { sheetCleanup(); } catch { /* ignore */ }
     sheetCleanup = null;
   }
+  if (!sheet.open) sheetGuard = null;
 });
 
 function confirmSheet(opts) {
@@ -207,6 +223,51 @@ function openBookForm(book) {
       }
     });
     paintPreview();
+  });
+}
+
+/* ---------------------------- Learnings ---------------------------- */
+function openNoteForm(bookId, noteId) {
+  const book = findBook(bookId);
+  if (!book) return;
+  const note = noteId ? (book.notes || []).find((n) => n.id === noteId) || null : null;
+  if (noteId && !note) { toast('That learning no longer exists.', 'error'); return; }
+
+  openSheet(V.noteFormHtml(book, note), (root) => {
+    const form = root.querySelector('#note-form');
+    const ta = root.querySelector('#note-text');
+    const err = root.querySelector('#note-error');
+    const startText = ta.value;
+    const startPage = form.elements.page.value;
+    const grow = () => {
+      ta.style.height = 'auto';
+      ta.style.height = `${Math.min(ta.scrollHeight + 2, Math.round(window.innerHeight * 0.55))}px`;
+    };
+    // Unsaved writing is protected from accidental taps outside the sheet.
+    sheetGuard = () => ta.value !== startText || form.elements.page.value !== startPage;
+
+    form.addEventListener('input', () => { err.textContent = ''; grow(); });
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const current = findBook(bookId);
+      if (!current) { closeSheet(); toast('This book no longer exists.', 'error'); return; }
+      const input = { text: ta.value, page: form.elements.page.value };
+      try {
+        const nb = note
+          ? C.updateNote(current, note.id, input)
+          : C.addNote(current, input, { id: uid(), today: C.toDateStr() });
+        closeSheet();
+        commit(replaceBook(nb));
+        requestPersist();
+        toast(note ? 'Learning updated.' : 'Learning saved. ✍️');
+      } catch (ex) {
+        if (ex instanceof C.ValidationError) err.textContent = ex.message;
+        else { console.error(ex); err.textContent = 'Something went wrong. Please try again.'; }
+      }
+    });
+    grow();
+    ta.focus();
+    if (note) ta.setSelectionRange(ta.value.length, ta.value.length);
   });
 }
 
@@ -422,16 +483,17 @@ function exportData() {
 
 async function importFile(file) {
   if (!file) return;
-  if (file.size > 5000000) { toast('That file is too large to be a Folio backup.', 'error'); return; }
+  if (file.size > 50000000) { toast('That file is too large to be a Folio backup.', 'error'); return; }
   let parsed;
   try { parsed = JSON.parse(await file.text()); } catch { toast('That file isn’t a valid backup.', 'error'); return; }
   if (!parsed || !Array.isArray(parsed.books)) { toast('That doesn’t look like a Folio backup.', 'error'); return; }
   const clean = C.sanitizeState(parsed, C.toDateStr());
   clean.settings = { ...clean.settings, reminderEnabled: state.settings.reminderEnabled };
   const skipped = parsed.books.length - clean.books.length;
+  const notes = C.allNotes(clean.books).length;
   confirmSheet({
     title: 'Restore this backup?',
-    body: `It has ${C.plural(clean.books.length, 'book')}${skipped > 0 ? ` (${C.plural(skipped, 'damaged entry', 'damaged entries')} will be skipped)` : ''}. This replaces everything currently in Folio on this device.`,
+    body: `It has ${C.plural(clean.books.length, 'book')} and ${C.plural(notes, 'learning')}${skipped > 0 ? ` (${C.plural(skipped, 'damaged entry', 'damaged entries')} will be skipped)` : ''}. This replaces everything currently in Folio on this device.`,
     confirm: 'Restore',
     danger: true,
     onConfirm: () => { commit(clean); toast('Backup restored.'); go('#/today'); },
@@ -468,7 +530,7 @@ document.addEventListener('click', (e) => {
   if (e.target && e.target.id === 'celebrate') { closeCelebrate(); return; }
   const el = e.target.closest('[data-action]');
   if (!el) return;
-  const { action, id, date } = el.dataset;
+  const { action, id, date, note } = el.dataset;
   switch (action) {
     case 'new-book': openBookForm(); break;
     case 'open-book': go(`#/book/${encodeURIComponent(id)}`); break;
@@ -486,9 +548,10 @@ document.addEventListener('click', (e) => {
       const b = findBook(id);
       if (!b) break;
       const n = Object.keys(b.logs).length;
+      const k = (b.notes || []).length;
       confirmSheet({
         title: 'Delete this book?',
-        body: `“${b.title}” and its ${C.plural(n, 'log entry', 'log entries')} will be removed from this device. This can’t be undone.`,
+        body: `“${b.title}”, its ${C.plural(n, 'log entry', 'log entries')} and ${C.plural(k, 'learning')} will be removed from this device. This can’t be undone.`,
         confirm: 'Delete',
         danger: true,
         onConfirm: () => { commit({ ...state, books: state.books.filter((x) => x.id !== id) }); toast('Book removed.'); go('#/shelf'); },
@@ -510,6 +573,31 @@ document.addEventListener('click', (e) => {
       });
       break;
     }
+    case 'add-note': openNoteForm(id, null); break;
+    case 'edit-note': openNoteForm(id, note); break;
+    case 'delete-note': {
+      const b = findBook(id);
+      if (!b || !(b.notes || []).some((n) => n.id === note)) break;
+      confirmSheet({
+        title: 'Delete this learning?',
+        body: 'It will be removed from this book. This can’t be undone.',
+        confirm: 'Delete',
+        danger: true,
+        onConfirm: () => {
+          const fresh = findBook(id);
+          if (fresh) { commit(replaceBook(C.removeNote(fresh, note))); toast('Learning deleted.'); }
+        },
+      });
+      break;
+    }
+    case 'expand-note': {
+      const card = el.closest('.note');
+      if (card) {
+        card.classList.toggle('open');
+        el.textContent = card.classList.contains('open') ? 'Show less' : 'Show more';
+      }
+      break;
+    }
     case 'shelf-tab': shelfTab = el.dataset.tab || 'reading'; render(); break;
     case 'close-sheet': closeSheet(); break;
     case 'close-celebrate': closeCelebrate(); break;
@@ -518,13 +606,14 @@ document.addEventListener('click', (e) => {
     case 'reset':
       confirmSheet({
         title: 'Erase everything?',
-        body: 'Every book and log on this device will be deleted. Export a backup first if you might want them back.',
+        body: 'Every book, log and learning on this device will be deleted. Export a backup first if you might want them back.',
         confirm: 'Erase all',
         danger: true,
         onConfirm: () => {
           const fresh = C.defaultState();
           fresh.settings.theme = state.settings.theme;
           Rem.disable();
+          learnQuery = '';
           commit(fresh);
           toast('All data erased.');
           go('#/today');
@@ -547,6 +636,15 @@ document.addEventListener('click', (e) => {
       }
       break;
     default: break;
+  }
+});
+
+// Live search on the Learnings tab — updates results only, so the keyboard stays open.
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'learn-search') {
+    learnQuery = e.target.value;
+    const box = $('#learn-results');
+    if (box) box.innerHTML = V.learningsResults(state, learnQuery);
   }
 });
 
